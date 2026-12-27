@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Local AI lab</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0a0d18);--ink:light-dark(#0a0d18,#f2f5ff);--dim:light-dark(#4c5470,#a9b2d0);--zone:light-dark(#eef2ff,#151b30);--key:light-dark(#1240e0,#8ea6ff);--bad:light-dark(#b3261e,#ff9d94)}
+*{box-sizing:border-box;min-width:0}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+header{background:#1240e0;color:#fff;padding:18px max(4vw,16px);display:flex;flex-wrap:wrap;gap:6px 20px;align-items:baseline}
+h1{margin:0;font-size:22px}main{padding:20px max(4vw,16px);display:grid;gap:26px;max-width:1240px}h2{font-size:18px;margin:0 0 10px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}.box{background:var(--zone);padding:14px 16px}
+.big{font-size:30px;font-weight:650;line-height:1.15}.dim{color:var(--dim);font-size:14px}.neg{color:var(--bad)}
+button{font:inherit;min-height:44px;padding:8px 16px;border:2px solid var(--key);background:none;color:var(--ink);cursor:pointer;text-align:start}
+button[aria-pressed=true]{background:#1240e0;border-color:#1240e0;color:#fff}button:disabled{opacity:.55;cursor:default}button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{text-align:end;padding:8px 10px;border-bottom:1px solid var(--zone);white-space:nowrap}th:first-child,td:first-child{text-align:start}
+</style></head><body>
+<header><h1>Local AI lab</h1><span id="state" role="status">Loading</span></header>
+<main>
+<section><h2>Model on the card</h2><div class="grid" id="models"></div><p class="dim" id="msg"></p></section>
+<section><h2>Card right now</h2><div class="grid" id="gpu"></div></section>
+<section><h2>What it really costs</h2><div class="grid" id="cost"></div><p class="dim" id="costnote"></p></section>
+<section><h2>Benchmarks</h2><div class="scroll" id="bench"></div></section>
+</main>
+<script>
+{
+const $=i=>document.getElementById(i),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const box=(a,b,c,neg)=>{const d=el('div','box');d.append(el('div','dim',a),el('div','big'+(neg?' neg':''),b),el('div','dim',c));return d};
+let cur='£';const money=v=>(v<0?'−':'')+cur+(Math.abs(v)>=.01||!v?Math.abs(v).toFixed(2):Math.abs(v).toFixed(4));
+const num=n=>n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?(n/1e3).toFixed(1)+'K':String(n);
+async function go(id){$('msg').textContent='';try{const r=await fetch('/api/switch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:id})});const d=await r.json();if(!r.ok)$('msg').textContent=d.error}catch{$('msg').textContent='The lab did not answer.'}load()}
+function draw(s){cur=s.currency;
+ $('state').textContent=s.state==='ready'?'Ready: '+s.models[s.model]:s.state==='switching'?'Loading '+(s.models[s.model]||'')+' ('+Math.max(0,Math.round(Date.now()/1000-s.since))+' s). Requests wait.':s.state==='error'?'Error: '+s.error:'No model loaded';
+ const foc=document.activeElement?.dataset?.id;
+ $('models').replaceChildren(...Object.entries(s.models).map(([id,n])=>{const b=el('button','',n);b.dataset.id=id;b.setAttribute('aria-pressed',s.state==='ready'&&s.model===id);b.disabled=s.state==='switching';b.onclick=()=>go(id);return b}));
+ if(foc)[...$('models').children].find(b=>b.dataset.id===foc)?.focus();
+ const g=s.gpu;$('gpu').replaceChildren(...(g.name?[box('Power',Math.round(g.watts)+' W','limit '+Math.round(g.limit)+' W, '+money(g.watts/1000*s.tariff)+' an hour'),box('Video memory',(g.vram_used/1024).toFixed(1)+' GB','of '+(g.vram_total/1024).toFixed(1)+' GB'),box('Busy',Math.round(g.util)+'%',g.name),box('Temperature',Math.round(g.temp)+' °C','card core')]:[el('p','dim','No reading from nvidia-smi yet.')]));
+ $('cost').replaceChildren(...Object.entries(s.costs).map(([k,c])=>box(k+', net',money(c.net),money(c.cloud_value)+' cloud value − '+money(c.electricity)+' power − '+money(c.hardware)+' hardware. '+num(c.input)+' in, '+num(c.output)+' out, '+c.kwh.toFixed(2)+' kWh.',c.net<0)));
+ $('costnote').textContent='Compared with: '+s.cloud.name+'. Power is the graphics card only, idle time included. Benchmarks are not counted as savings.';
+ if(!s.results.length){$('bench').replaceChildren(el('p','dim','No results yet. Run bench.py.'));return}
+ const t=el('table'),h=el('tr');['Model','Writes, tok/s','Reads, tok/s','Tasks passed','Card, W','kWh per 1M','Power cost per 1M'].forEach(x=>h.append(el('th','',x)));t.append(h);
+ s.results.forEach(r=>{const w=el('tr');[r.label,r.write_tps,r.read_tps??'–',r.passed+'/'+r.tasks,r.watts??'–',r.kwh_per_million??'–',r.kwh_per_million!=null?money(r.kwh_per_million*s.tariff):'–'].forEach(x=>w.append(el('td','',x)));t.append(w)});$('bench').replaceChildren(t)}
+async function load(){try{draw(await(await fetch('/api/status')).json())}catch{$('state').textContent='The lab is not running.'}}
+load();setInterval(()=>document.hidden||load(),4000);
+}
+</script></body></html>
